@@ -229,4 +229,7 @@ Desde la raíz del proyecto:
 - [Escenarios de calidad y mediciones](docs/escenarios-calidad.md)
 - [Contexto C4](docs/contexto-c4.md)
 - [ADR provisional de REST](docs/adr-rest.md)
+- [ADR de dónde vive el estado y qué base de datos usamos](docs/adr-estado-y-base-de-datos.md)
+- [ADR de qué servicios se exponen y cómo se organizan las redes](docs/adr-exposicion-y-redes.md)
+- [ADR de qué servicios escalan tal como están y cuáles no](docs/adr-escalado.md)
 - [Bitácora](docs/bitacora-ia.md)
