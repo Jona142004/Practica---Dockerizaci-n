@@ -1,11 +1,86 @@
 # Pedidos de cafetería
 
 API REST de una práctica de sistemas distribuidos. Permite crear pedidos,
-consultar su estado y repetir un envío sin duplicar el pedido dentro de un mismo
-proceso. FastAPI define las rutas, Pydantic valida los datos y Uvicorn recibe las
-solicitudes HTTP.
+consultar su estado y repetir un envío sin duplicar el pedido. FastAPI define las
+rutas, Pydantic valida los datos y Uvicorn recibe las solicitudes HTTP. En Docker,
+los pedidos se guardan en PostgreSQL y la API corre con varias réplicas detrás de
+un proxy nginx.
 
-## Instalar y arrancar en Windows PowerShell
+## Levantar todo con Docker (un solo comando)
+
+Necesitas **Docker Desktop** (Windows o macOS) o Docker Engine con Compose v2.
+Desde la carpeta del repositorio recién clonado:
+
+```powershell
+docker compose up -d --build
+```
+
+No hace falta crear un `.env` ni ningún paso previo. La primera vez tarda unos
+minutos porque descarga las imágenes base y construye las propias. Para ver si
+ya está listo:
+
+```powershell
+docker compose ps
+```
+
+Cuando `api` y `proxy` digan **(healthy)**, abre **http://localhost:8080**. Esa es
+la única puerta de entrada: la página, la API REST (`/pedidos`, `/estadisticas`,
+`/docs`) y el WebSocket de avisos (`/ws`) pasan por el proxy.
+
+| Servicio | Qué es | Redes | Puerto publicado |
+| --- | --- | --- | --- |
+| `proxy` | nginx sin root; reparte entre las réplicas de la API | frontal | **8080** |
+| `api` (2 réplicas) | FastAPI: REST, WebSocket y cliente TCP de cocina | frontal, interna | no |
+| `cocina` | Servidor TCP de cocina (caja y facturación) | interna | no |
+| `db` | PostgreSQL 18 con los pedidos (volumen `datos-db`) | interna | no |
+| `secretos` | Crea la contraseña de la base en el primer arranque y termina | ninguna | no |
+
+### Cambios habituales
+
+Todo se configura con variables de entorno (ver `.env.example`). Para cambiar
+algo, copia `.env.example` como `.env`, edítalo y vuelve a ejecutar
+`docker compose up -d`; Compose recrea solo lo que cambió.
+
+- **Puerto de entrada:** `PUERTO=9090` → la app queda en `http://localhost:9090`.
+- **Réplicas de la API:** `API_REPLICAS=3`. También sirve
+  `docker compose up -d --scale api=3`. nginx detecta las réplicas nuevas en
+  unos 5 segundos, sin reiniciarse.
+- **Demora de cocina:** `COCINA_DEMORA=5` (segundos por pedido).
+- **Pedidos en memoria:** `ALMACEN=memoria` (solo para mostrar qué pasa al
+  escalar sin base de datos; lo normal es `postgres`).
+
+Desde PowerShell también puedes cambiar una variable solo para un comando:
+`$env:PUERTO = "9090"; docker compose up -d`.
+
+### Apagar y datos
+
+```powershell
+docker compose down      # quita contenedores y redes; los pedidos se conservan
+docker compose down -v   # además borra los volúmenes: pedidos y contraseña
+```
+
+La contraseña de PostgreSQL no está en el repositorio: el contenedor `secretos`
+la genera en el primer arranque y la guarda en el volumen `secretos`. Para verla:
+`docker compose exec db cat /run/secretos/db_password`. Si prefieres fijarla,
+ponla en `DB_PASSWORD` del `.env` **antes** del primer arranque.
+
+### Evidencias del despliegue
+
+Los scripts de `scripts\` generan las evidencias en `docs\evidencias\` (el sistema
+debe estar construido):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\evidencia-1-replicas.ps1
+powershell -ExecutionPolicy Bypass -File scripts\evidencia-2-persistencia.ps1
+powershell -ExecutionPolicy Bypass -File scripts\evidencia-3-red-interna.ps1
+powershell -ExecutionPolicy Bypass -File scripts\evidencia-4-caidas.ps1
+```
+
+## Desarrollo sin Docker en Windows PowerShell
+
+Esta forma usa los pedidos en memoria (sin la variable `ALMACEN`) y sirve para
+programar y correr las pruebas.
+
 
 Necesitas **Python 3.13** disponible como `python`. La instalación de dependencias
 requiere acceso al índice de paquetes que usa pip. Abre PowerShell en la raíz
@@ -107,9 +182,13 @@ navegador.
 
 ## Alcance y límites
 
-- Los pedidos y las claves se pierden al detener, reiniciar o recargar Uvicorn.
-  Varios workers tienen memorias independientes. Ejecuta un solo proceso para
-  que todos los reintentos consulten el mismo registro.
+- La variable `ALMACEN` decide dónde se guardan los pedidos y las claves de
+  idempotencia (`app/almacen.py`). Con `postgres` (lo que usa Docker) sobreviven
+  a los reinicios y todas las réplicas comparten los mismos datos. Sin la
+  variable, o con `memoria`, se pierden al detener Uvicorn y cada proceso tiene
+  los suyos.
+- La caja y la numeración de facturas de cocina siguen en memoria: al
+  reiniciar cocina, la numeración vuelve a `F-00001`.
 - La API está conectada con el servicio de cocina TCP (`cocina/`), que
   registra caja y facturación. Cuando cocina deja un pedido `listo`, la API
   lo avisa por WebSocket a la página web, que también muestra las
@@ -127,10 +206,10 @@ cuando el estado ya es `listo`.
 
 | Módulo | Acuerdo pendiente con el equipo |
 | --- | --- |
-| Cocina TCP | Integrado. `app/main.py` registra `app.state.procesar_pedido = crear_procesador(pedidos, bloqueo_pedidos, al_listo=avisar_pedido_listo)` al arrancar. Estados: `pendiente` → `en_cocina` → `listo` (con `factura` y `cobro`) o `error_cocina` (con `error`). La llamada de red se hace fuera del bloqueo de pedidos. |
-| Avisos WebSocket | `app/avisos.py` expone `ws://127.0.0.1:8000/ws` y `manager = ConnectionManager()` con `conectar`, `desconectar` y `broadcast(mensaje)`. Integrado con cocina: el procesador llama a `avisar_pedido_listo` desde su hilo después de guardar `listo`, y se envía `{"id": ..., "estado": "listo"}`. La página muestra un aviso. Ver el [ADR de WebSockets](docs/adr-websockets.md). Guardar `listo` antes de enviar el aviso. `crear_procesador` acepta `al_listo(pedido)`, que se llama después de guardar `listo`; si lanza una excepción, se registra en el log y el pedido sigue `listo`. |
+| Cocina TCP | Integrado. `app/main.py` registra `app.state.procesar_pedido = crear_procesador(almacen, al_listo=...)` al arrancar. Estados: `pendiente` → `en_cocina` → `listo` (con `factura` y `cobro`) o `error_cocina` (con `error`). Cada cambio de estado es una operación corta del almacén; la llamada de red queda fuera. |
+| Avisos WebSocket | `app/avisos.py` expone `ws://127.0.0.1:8000/ws` y `manager = ConnectionManager()` con `conectar`, `desconectar` y `broadcast(mensaje)`. Integrado con cocina: el procesador llama a `avisar_pedido_listo` desde su hilo después de guardar `listo`, y se envía `{"id": ..., "estado": "listo"}`. Con PostgreSQL, ese aviso se publica con `NOTIFY` y cada réplica lo reenvía a sus páginas (`LISTEN`). La página muestra un aviso. Ver el [ADR de WebSockets](docs/adr-websockets.md). Guardar `listo` antes de enviar el aviso. `crear_procesador` acepta `al_listo(pedido)`, que se llama después de guardar `listo`; si lanza una excepción, se registra en el log y el pedido sigue `listo`. |
 | Cliente web | Página básica integrada en `GET /` (mismo origen, sin CORS). Conservar el ID para consultar y la clave con el cuerpo para reintentar. Recibe los avisos por `/ws`. La API aún no configura CORS para clientes en otro origen. |
-| Estadísticas | `GET /estadisticas` lee el almacén en memoria y devuelve `{"pedidos_listos": n, "importe_total": "x.yy"}`: cuenta los pedidos con `estado` igual a `"listo"` y suma su campo `total` con `Decimal`. La página lo muestra y lo recarga junto con la lista. |
+| Estadísticas | `GET /estadisticas` lee el almacén (memoria o PostgreSQL) y devuelve `{"pedidos_listos": n, "importe_total": "x.yy"}`: cuenta los pedidos con `estado` igual a `"listo"` y suma su campo `total` con `Decimal`. La página lo muestra y lo recarga junto con la lista. |
 
 ## Pruebas y documentos
 

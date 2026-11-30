@@ -1,0 +1,21 @@
+# Lo que no se manda al build. Los Dockerfiles solo copian requirements.txt,
+# app/ y cocina/; todo lo demás sobra o no debe entrar a una imagen.
+.git
+.gitignore
+.env
+.env.*
+**/__pycache__
+**/*.py[cod]
+.venv
+venv
+tests
+docs
+proxy
+evidencias
+*.md
+*.Dockerfile
+docker-compose.yml
+.dockerignore
+.vscode
+.idea
+scripts

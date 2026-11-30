@@ -1,0 +1,152 @@
+# CampusBite en contenedores. Todo se levanta con:
+#
+#     docker compose up -d --build
+#
+# No hace falta un .env: cada variable tiene un valor por defecto (${VAR:-valor}).
+# Para cambiar algo, copia .env.example como .env y edítalo.
+
+name: campusbite
+
+services:
+
+  # Contenedor de inicio: crea la contraseña de la base la primera vez y
+  # termina. Así ninguna credencial queda en el repositorio.
+  secretos:
+    image: busybox:1.38.0
+    network_mode: none
+    environment:
+      DB_PASSWORD: ${DB_PASSWORD:-}
+    command:
+      - sh
+      - -c
+      - |
+        set -e
+        if [ -n "$$DB_PASSWORD" ]; then
+          printf '%s' "$$DB_PASSWORD" > /secretos/db_password
+        elif [ ! -s /secretos/db_password ]; then
+          tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 32 > /secretos/db_password
+        fi
+        chmod 444 /secretos/db_password
+        echo "Contraseña de la base lista"
+    volumes:
+      - secretos:/secretos
+    restart: "no"
+
+  db:
+    image: postgres:18.7-alpine3.24
+    environment:
+      POSTGRES_DB: ${DB_NOMBRE:-campusbite}
+      POSTGRES_USER: ${DB_USUARIO:-campusbite}
+      POSTGRES_PASSWORD_FILE: /run/secretos/db_password
+    volumes:
+      # Desde PostgreSQL 18 los datos van en /var/lib/postgresql.
+      - datos-db:/var/lib/postgresql
+      - secretos:/run/secretos:ro
+    networks: [interna]
+    depends_on:
+      secretos:
+        condition: service_completed_successfully
+    healthcheck:
+      # Por TCP (-h 127.0.0.1): mientras la imagen inicializa la base, el
+      # servidor temporal solo escucha por socket local y aún no cuenta como listo.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 30s
+      start_interval: 2s
+    restart: unless-stopped
+
+  cocina:
+    build:
+      context: .
+      dockerfile: cocina.Dockerfile
+    image: campusbite/cocina:local
+    init: true
+    environment:
+      COCINA_PUERTO: ${COCINA_PUERTO:-9000}
+      COCINA_DEMORA: ${COCINA_DEMORA:-2}
+    networks: [interna]
+    healthcheck:
+      # Pide un resumen por TCP, igual que lo haría la API.
+      test: ["CMD", "python", "-m", "cocina.salud"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+      start_interval: 2s
+    restart: unless-stopped
+
+  api:
+    build:
+      context: .
+      dockerfile: api.Dockerfile
+    image: campusbite/api:local
+    init: true
+    deploy:
+      replicas: ${API_REPLICAS:-2}
+    environment:
+      ALMACEN: ${ALMACEN:-postgres}
+      DB_HOST: db
+      DB_PUERTO: "5432"
+      DB_NOMBRE: ${DB_NOMBRE:-campusbite}
+      DB_USUARIO: ${DB_USUARIO:-campusbite}
+      DB_PASSWORD_FILE: /run/secretos/db_password
+      COCINA_HOST: cocina
+      COCINA_PUERTO: ${COCINA_PUERTO:-9000}
+      COCINA_TIEMPO_ESPERA: ${COCINA_TIEMPO_ESPERA:-5}
+      UVICORN_PORT: ${API_PUERTO:-8000}
+    volumes:
+      - secretos:/run/secretos:ro
+    # frontal: la ve el proxy. interna: ve a la base y a cocina.
+    networks: [frontal, interna]
+    depends_on:
+      secretos:
+        condition: service_completed_successfully
+      db:
+        condition: service_healthy
+      cocina:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.salud"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 20s
+      start_interval: 2s
+    restart: unless-stopped
+
+  proxy:
+    build: ./proxy
+    image: campusbite/proxy:local
+    environment:
+      API_HOST: api
+      API_PUERTO: ${API_PUERTO:-8000}
+    # El único puerto publicado de todo el sistema.
+    ports:
+      - "${PUERTO:-8080}:8080"
+    networks: [frontal]
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+      start_interval: 2s
+    restart: unless-stopped
+
+networks:
+  # Proxy ↔ API.
+  frontal:
+  # API ↔ base de datos y cocina. internal: sin salida ni entrada desde fuera de Docker.
+  interna:
+    internal: true
+
+volumes:
+  # Datos de PostgreSQL: sobreviven a `docker compose down` (sin -v).
+  datos-db:
+  # Contraseña generada por el contenedor secretos.
+  secretos:

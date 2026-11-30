@@ -1,0 +1,46 @@
+# Único punto de entrada de CampusBite: reparte las peticiones entre las
+# réplicas de la API y deja pasar el WebSocket de avisos.
+
+# DNS interno de Docker. Con valid=5s, si se agregan o reinician réplicas,
+# nginx se entera en unos segundos sin reiniciarse.
+resolver 127.0.0.11 valid=5s ipv6=off;
+
+upstream api {
+    zone api 64k;
+    # El nombre del servicio resuelve a una IP por réplica; "resolve" lo
+    # vuelve a consultar según el resolver de arriba.
+    server ${API_HOST}:${API_PUERTO} resolve;
+}
+
+# Para el WebSocket: si el navegador pide "Upgrade", se reenvía tal cual.
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
+server {
+    listen 8080;
+    server_name _;
+
+    # Qué réplica atendió la petición. Sirve para las evidencias.
+    add_header X-Replica $upstream_addr always;
+
+    location /ws {
+        proxy_pass http://api;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_set_header Host $host;
+        # La página deja el WebSocket abierto sin enviar nada. Sin esto, nginx
+        # lo cerraría a los 60 s de silencio.
+        proxy_read_timeout 1h;
+    }
+
+    location / {
+        proxy_pass http://api;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
