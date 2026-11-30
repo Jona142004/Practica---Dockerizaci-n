@@ -18,7 +18,8 @@ from app.cliente_cocina import (
     enviar_a_cocina,
 )
 from app.main import app
-from app.pedidos import bloqueo_pedidos, claves_idempotencia, pedidos
+from app.almacen import almacen_memoria
+from app.pedidos import claves_idempotencia, pedidos
 from cocina.servidor import Cocina, ServidorCocina
 
 
@@ -173,7 +174,7 @@ class APIConCocinaTest(unittest.TestCase):
         self.assertFalse(self.hilo.is_alive(), "Uvicorn no se detuvo")
 
     def usar_cocina(self, puerto, tiempo_espera):
-        procesador = crear_procesador(pedidos, bloqueo_pedidos, HOST, puerto, tiempo_espera)
+        procesador = crear_procesador(almacen_memoria, HOST, puerto, tiempo_espera)
         if getattr(self, "cocina_registrada", False):
             # Ya hay un patch activo que restaurará app.state al terminar.
             app.state.procesar_pedido = procesador

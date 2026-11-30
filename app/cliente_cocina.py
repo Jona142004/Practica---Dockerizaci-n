@@ -4,12 +4,11 @@ La comunicación es síncrona (petición y respuesta en la misma conexión) y
 siempre tiene un plazo máximo: si cocina no acepta la conexión o no responde
 a tiempo, se lanza ``CocinaNoDisponible`` en lugar de esperar indefinidamente.
 
-Integración con la API::
+Integración con la API (ver ``app/main.py``)::
 
     from .cliente_cocina import crear_procesador
-    from .pedidos import bloqueo_pedidos, pedidos
 
-    app.state.procesar_pedido = crear_procesador(pedidos, bloqueo_pedidos)
+    app.state.procesar_pedido = crear_procesador(almacen, al_listo=...)
 
 Configuración por variables de entorno: ``COCINA_HOST`` (127.0.0.1),
 ``COCINA_PUERTO`` (9000) y ``COCINA_TIEMPO_ESPERA`` en segundos (5).
@@ -19,10 +18,13 @@ import json
 import logging
 import os
 import socket
-from collections.abc import Callable, MutableMapping
-from threading import Lock
+from collections.abc import Callable
 from time import monotonic
+from typing import TYPE_CHECKING
 
+
+if TYPE_CHECKING:
+    from .almacen import AlmacenMemoria, AlmacenPostgres
 
 logger = logging.getLogger(__name__)
 TAMANO_MAXIMO = 64 * 1024
@@ -124,8 +126,7 @@ def consultar_resumen(host: str, puerto: int, tiempo_espera: float) -> dict[str,
 
 
 def crear_procesador(
-    pedidos: MutableMapping[str, dict[str, object]],
-    bloqueo: Lock,
+    almacen: "AlmacenMemoria | AlmacenPostgres",
     host: str | None = None,
     puerto: int | None = None,
     tiempo_espera: float | None = None,
@@ -136,6 +137,7 @@ def crear_procesador(
     Estados del pedido: ``pendiente`` → ``en_cocina`` → ``listo``. Si cocina
     falla, el pedido queda en ``error_cocina`` con el campo ``error`` y se
     relanza la excepción para que la API la registre en el log.
+    ``almacen`` es donde se guardan los estados (memoria o PostgreSQL) y
     ``al_listo`` recibe el pedido ya guardado como ``listo`` (avisos WebSocket).
     """
     host_defecto, puerto_defecto, espera_defecto = configuracion()
@@ -144,27 +146,19 @@ def crear_procesador(
     tiempo_espera = tiempo_espera or espera_defecto
 
     def procesar_pedido(pedido_id: str) -> None:
-        # La llamada de red se hace fuera del bloqueo para no frenar a la API.
-        with bloqueo:
-            pedido = {**pedidos[pedido_id], "estado": "en_cocina"}
-            pedidos[pedido_id] = pedido
+        # Cada cambio de estado es una operación corta del almacén; la llamada
+        # de red a cocina queda fuera para no bloquear a la API.
+        pedido = almacen.marcar_en_cocina(pedido_id)
 
         try:
             resultado = enviar_a_cocina(pedido, host, puerto, tiempo_espera)
         except ErrorCocina as error:
-            with bloqueo:
-                pedidos[pedido_id] = {**pedidos[pedido_id], "estado": "error_cocina", "error": str(error)}
+            almacen.marcar_error_cocina(pedido_id, str(error))
             raise
 
-        with bloqueo:
-            listo = {
-                **pedidos[pedido_id],
-                "estado": "listo",
-                "factura": resultado["factura"]["numero"],
-                "cobro": resultado["cobro"]["estado"],
-            }
-            listo.pop("error", None)
-            pedidos[pedido_id] = listo
+        listo = almacen.marcar_listo(
+            pedido_id, resultado["factura"]["numero"], resultado["cobro"]["estado"]
+        )
 
         if al_listo is not None:
             try:
