@@ -1,12 +1,5 @@
 # ADR · Dónde vive el estado y qué base de datos usamos
 
-<!--
-Contexto, Decisión, Evidencia y Estado los redactó la IA con los hechos del
-sistema y de las evidencias. Alternativas, Justificación, Relación con los
-escenarios de calidad y Consecuencias las escriben ustedes, con las preguntas
-guía de cada sección. Revisen todo y borren estos comentarios antes de entregar.
--->
-
 ## Contexto
 
 En la práctica anterior, los pedidos y las claves de idempotencia vivían en
@@ -45,34 +38,40 @@ se cambió: sigue en la memoria de su contenedor.
 
 ## Alternativas
 
-<!-- Opciones que se consideraron. Elijan sus criterios (por ejemplo:
-consistencia con 2 réplicas, idempotencia, cómo se comprueba que está lista,
-cuánto cambia el código) y completen la tabla. -->
+Comparamos las alternativas por persistencia, consistencia e idempotencia al
+compartir datos entre réplicas, y por el mecanismo necesario para distribuir
+avisos:
 
-| Opción | | | |
+| Opción | Persistencia | Consistencia e idempotencia | Avisos entre réplicas |
 | --- | --- | --- | --- |
-| PostgreSQL (elegida) | | | |
-| MySQL / MariaDB | | | |
-| MongoDB | | | |
-| Seguir en memoria | | | |
+| PostgreSQL (elegida) | Sí, con los datos en un volumen. | Sí, mediante restricciones únicas y operaciones compartidas. | Sí, con `LISTEN/NOTIFY`. |
+| MySQL / MariaDB | Sí. | Sí, con claves únicas y transacciones. | Requiere otro mecanismo de publicación. |
+| MongoDB | Sí. | Sí, con índices únicos y operaciones atómicas. | Puede usar Change Streams, con configuración adicional. |
+| Seguir en memoria | No; se pierde al reiniciar. | No; cada réplica mantiene datos distintos. | No; los avisos se limitan a cada proceso. |
 
 ## Justificación
 
-<!-- Preguntas guía:
-- ¿Qué garantiza la restricción UNIQUE cuando el mismo pedido llega a dos
-  réplicas a la vez? (app/almacen.py, INSERT ... ON CONFLICT DO NOTHING)
-- ¿Por qué no basta SQLite en un volumen? (la consigna pide la base en su
-  propio contenedor)
-- ¿Qué más aportó PostgreSQL? (LISTEN/NOTIFY para los avisos: ver el ADR de escalado)
--->
+Con los pedidos en memoria, las réplicas no compartían sus diccionarios: en la
+evidencia 1, 8 de 16 consultas devolvieron `404` y cuatro envíos con la misma
+clave produjeron dos pedidos. PostgreSQL resuelve ese problema al ser el almacén
+compartido. La restricción `UNIQUE` sobre `clave_idempotencia`, junto con
+`INSERT ... ON CONFLICT DO NOTHING`, hace que una sola inserción cree el pedido;
+las demás solicitudes recuperan el registro existente y verifican que los datos
+coincidan.
+
+SQLite puede persistir en un volumen, pero no cumple tan bien el requisito de
+tener una base de datos servidor en su propio contenedor para el uso concurrente
+de varias réplicas. PostgreSQL también ofrece `LISTEN/NOTIFY`, que permite
+distribuir los avisos de pedidos listos sin agregar otro servicio.
 
 ## Relación con los escenarios de calidad
 
-<!-- Escenarios de docs/escenarios-calidad.md:
-- Reintentos sin duplicación: ahora se cumple aunque los reintentos caigan en
-  réplicas distintas (evidencia 1).
-- Consulta del estado del pedido: cualquier réplica responde 200 (evidencia 1).
-¿Cambia el entorno o la medida de algún escenario ahora que hay réplicas y base? -->
+Los escenarios de reintentos sin duplicación y consulta del estado ahora se
+ejecutan con dos réplicas de Uvicorn detrás de nginx, ambas conectadas a
+PostgreSQL y compartiendo pedidos y claves. En la evidencia 1, los cuatro
+envíos con la misma clave devolvieron un solo pedido y las 16 consultas de
+estado respondieron `200`. Antes, con datos en memoria, una consulta podía
+llegar a una réplica que no tenía el pedido y devolver `404`.
 
 ## Evidencia
 
@@ -95,16 +94,20 @@ cuánto cambia el código) y completen la tabla. -->
 
 ## Consecuencias
 
-<!-- Hechos observados que conviene explicar:
-- Los pedidos sobreviven a docker compose down y up; solo down -v los borra
-  (evidencia 2).
-- La numeración de facturas de cocina se reinicia: F-00001 quedó repetida en la
-  base (evidencia 2). ¿Por qué pasa? ¿Cómo lo evitarían?
-- Sin base, la API responde 503 a los 5 s y se recupera sola cuando la base
-  vuelve (evidencia 4, D).
-- Los pedidos a medio procesar cuando cayó la base o una réplica quedaron en
-  en_cocina (evidencia 4: A, B y D).
--->
+Los pedidos persisten al ejecutar `docker compose down` y volver a levantar el
+sistema, porque los datos están en un volumen; `docker compose down -v` también
+borra ese volumen y, por tanto, los pedidos y la contraseña almacenada. Esta
+persistencia no incluye la caja ni la numeración de cocina: como siguen en la
+memoria del contenedor, al reiniciarlo la numeración vuelve a `F-00001`, que
+puede repetirse en la base. Para evitarlo habría que guardar la numeración en
+PostgreSQL y asignar facturas mediante una secuencia compartida.
+
+La API depende ahora de PostgreSQL: si la base no está disponible, algunas
+peticiones responden `503` tras esperar hasta 5 segundos. La evidencia 4, parte
+D, muestra que la API vuelve a crear pedidos cuando la base regresa, sin
+reiniciar las réplicas. También se observaron pedidos que quedaron en
+`en_cocina` durante fallos de la base o de una réplica; esos casos requieren
+recuperación del procesamiento además de persistir el pedido.
 
 ## Estado
 

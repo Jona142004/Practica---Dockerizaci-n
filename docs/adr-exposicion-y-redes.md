@@ -1,12 +1,5 @@
 # ADR · Qué servicios se exponen y cómo se organizan las redes
 
-<!--
-Contexto, Decisión, Evidencia y Estado los redactó la IA con los hechos del
-sistema y de las evidencias. Alternativas, Justificación, Relación con los
-escenarios de calidad y Consecuencias las escriben ustedes, con las preguntas
-guía de cada sección. Revisen todo y borren estos comentarios antes de entregar.
--->
-
 ## Contexto
 
 En la práctica anterior, la API y cocina se arrancaban a mano, cada una con su
@@ -42,32 +35,42 @@ cocina y base de datos.
 
 ## Alternativas
 
-<!-- Opciones que se consideraron. Completen con sus criterios. -->
+Comparamos las alternativas por la exposición desde fuera, los privilegios de
+los procesos y la complejidad operativa:
 
-| Opción | | | |
+| Opción | Seguridad y exposición | Procesos sin root | Complejidad |
 | --- | --- | --- | --- |
-| Proxy como única entrada, dos redes (elegida) | | | |
-| Publicar la API directamente, sin proxy | | | |
-| Una sola red para todos | | | |
-| Traefik con el socket de Docker | | | |
-| nginx oficial (proceso principal como root) | | | |
+| Proxy como única entrada y dos redes (elegida) | Sí; solo el proxy publica un puerto y la red interna aísla los servicios. | Sí, nginx, API y cocina usan usuarios sin privilegios. | Requiere configurar el proxy y dos redes. |
+| Publicar la API directamente | Expone la API y elimina el aislamiento que aporta el proxy. | Sí, si se configura así. | Menor; no requiere proxy. |
+| Una sola red para todos | Los servicios internos quedan alcanzables desde más contenedores. | Sí, si se configura así. | Menor, pero con menos aislamiento. |
+| Traefik con el socket de Docker | El acceso al socket puede permitir controlar Docker y los recursos del host. | No queda garantizado por esta alternativa. | Añade configuración de Traefik y del socket. |
+| nginx oficial con proceso principal como root | Aumenta el impacto potencial de un proceso comprometido. | No, el proceso principal corre como root. | Sencilla de desplegar. |
 
 ## Justificación
 
-<!-- Preguntas guía:
-- ¿Qué gana el sistema con dos redes en vez de una?
-- ¿Por qué la API tiene que estar en las dos?
-- ¿Qué significa internal: true y qué efecto tuvo? (cocina no sale a internet)
-- ¿Por qué no publicar el puerto de la base, aunque sea para depurar?
-  (alternativa: docker compose exec db psql)
--->
+Las dos redes limitan quién puede comunicarse con cada servicio: el proxy está
+solo en `frontal`, mientras que cocina y PostgreSQL están en `interna`. La API
+pertenece a ambas porque recibe tráfico del proxy y, a su vez, necesita acceder
+a cocina y a la base. Con `internal: true`, la red interna queda aislada del
+acceso externo; la evidencia 3 también confirmó que cocina no pudo resolver un
+dominio de Internet.
+
+No publicar el puerto de PostgreSQL evita habilitar una ruta de acceso externa
+innecesaria. Para tareas administrativas se puede usar
+`docker compose exec db psql -U campusbite -d campusbite`. Ejecutar los
+servicios como usuarios sin root limita los privilegios disponibles dentro de
+cada contenedor. Los *healthchecks* y las condiciones de `depends_on` evitan
+iniciar los servicios dependientes antes de que sus requisitos estén listos.
 
 ## Relación con los escenarios de calidad
 
-<!-- - Fallo del servicio de cocina: cocina queda aislada en la red interna y,
-  si se cae, la API sigue respondiendo (evidencia 4, C).
-- Pueden proponer un escenario nuevo de seguridad: "una persona en la red intenta
-  conectarse a la base" -> respuesta esperada y medida. -->
+En el escenario de fallo de cocina, la API siguió aceptando los diez pedidos
+(`201`) y los registró con `error_cocina`, por lo que la caída del servicio no
+detuvo la API. Como escenario adicional de seguridad, si alguien desde fuera
+intenta conectarse directamente a PostgreSQL, se espera que no pueda hacerlo
+porque el puerto 5432 no está publicado. La medida verificable es que no haya
+conexiones externas exitosas a ese puerto y que el acceso sea posible solo
+desde los servicios autorizados en la red interna.
 
 ## Evidencia
 
@@ -94,15 +97,24 @@ cocina y base de datos.
 
 ## Consecuencias
 
-<!-- Hechos observados que conviene explicar:
-- Para entrar a la base hay que usar docker compose exec, no un cliente externo.
-- El proxy es un punto único de falla.
-- Al matar una réplica con docker kill, una petición no recibió respuesta antes
-  del límite de 15 s del script (evidencia 4, B). Pista para investigar: por defecto nginx espera hasta 60 s
-  para conectar con una réplica (proxy_connect_timeout). ¿Lo cambiarían?
-- Cuando cocina se detuvo, el error pasó de "cerró la conexión" a "gaierror":
-  el nombre cocina desaparece del DNS de Docker (evidencia 4, C).
--->
+El proxy es el único punto de entrada y, por eso, también un punto único de
+falla: si se detiene, los clientes no pueden acceder aunque la API siga activa.
+La base tampoco está disponible directamente desde fuera; su administración
+requiere ejecutar un cliente dentro del contenedor o de la red correspondiente.
+
+`restart: unless-stopped` permite recuperar procesos que terminan por una
+caída, pero no revierte una parada manual con `docker stop` o `docker kill`.
+La evidencia 4, parte E, mostró que Docker reinició una réplica cuando murió su
+proceso; en las partes A y B las paradas manuales no se reiniciaron solas. En
+la parte B, una petición excedió el límite de espera de 15 segundos del script.
+nginx no tiene configurado aquí un `proxy_connect_timeout` explícito; conviene
+evaluar un límite menor para acotar la espera, verificando que no afecte
+conexiones lentas legítimas.
+
+Al detener cocina, las primeras solicitudes informaron que la conexión se
+cerró; después, el DNS interno dejó de resolver el nombre `cocina` y las
+siguientes fallaron con `gaierror`. La configuración de puerto y réplicas por
+variables de entorno permite adaptar el despliegue sin modificar el código.
 
 ## Estado
 

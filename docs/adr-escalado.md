@@ -1,12 +1,5 @@
 # ADR · Qué servicios escalan tal como están y cuáles no
 
-<!--
-Contexto, Decisión, Evidencia y Estado los redactó la IA con los hechos del
-sistema y de las evidencias. Alternativas, Justificación, Relación con los
-escenarios de calidad y Consecuencias las escriben ustedes, con las preguntas
-guía de cada sección. Revisen todo y borren estos comentarios antes de entregar.
--->
-
 ## Contexto
 
 La consigna pide al menos dos réplicas de la API detrás de un proxy, y que el
@@ -40,36 +33,47 @@ proxy.
 
 ## Alternativas
 
-<!-- Para los avisos con varias réplicas se consideraron estas opciones.
-Completen con sus criterios. -->
+Comparamos las alternativas por si todos los clientes reciben los avisos, la
+cantidad de componentes que requieren y qué pasa cuando se interrumpe el
+servicio que los distribuye:
 
-| Opción para los avisos | | | |
+| Opción para los avisos | Alcance de los avisos | Componentes adicionales | Disponibilidad y límites |
 | --- | --- | --- | --- |
-| LISTEN/NOTIFY de PostgreSQL (elegida) | | | |
-| Servicio de avisos aparte, con 1 réplica | | | |
-| Sesiones pegajosas en nginx (ip_hash) | | | |
-| Redis pub/sub | | | |
-| Dejarlo así y documentarlo | | | |
+| `LISTEN/NOTIFY` de PostgreSQL (elegida) | Todas las réplicas que escuchan el canal reciben el aviso. | Ninguno; PostgreSQL ya forma parte del sistema. | Depende de la base; los avisos durante una desconexión no quedan en cola. |
+| Servicio de avisos aparte, con una réplica | Puede reenviar a todas las réplicas. | Añade un servicio. | Una réplica sería un punto único de falla. |
+| Sesiones pegajosas en nginx (`ip_hash`) | No propaga avisos a clientes conectados a otras réplicas. | Ninguno. | Mantiene afinidad, pero no resuelve la difusión entre procesos. |
+| Redis pub/sub | Los suscriptores conectados pueden recibir los avisos. | Añade Redis. | Depende de Redis y no conserva mensajes para suscriptores desconectados. |
+| Dejarlo así y documentarlo | Cada página recibe solo avisos de su réplica. | Ninguno. | Mantiene la limitación actual. |
 
 ## Justificación
 
-<!-- Preguntas guía, servicio por servicio:
-- REST: ¿por qué escala ahora y antes no? (evidencia 1: 404 e IDs duplicados en memoria)
-- WebSocket: ¿por qué en memoria cada página recibía solo 2 de 4 avisos?
-  ¿Por qué ip_hash no lo resuelve del todo?
-- TCP de cocina: ¿qué pasaría con 2 réplicas de cocina si un pedido se reintenta
-  y cae en la otra? ¿y con la numeración de facturas?
-- Base y proxy: ¿por qué una sola instancia en esta práctica?
--->
+La API REST puede escalar porque los pedidos y las claves de idempotencia ya no
+pertenecen a la memoria de una réplica: todas consultan PostgreSQL. Antes, la
+evidencia 1 mostró consultas `404` y pedidos duplicados al usar memoria.
+
+Las conexiones WebSocket sí permanecen en la memoria de cada réplica. Por eso,
+con el mecanismo anterior, cada página recibió solo los avisos enviados por su
+propia réplica (2 de 4). `ip_hash` podría mantener un cliente en una réplica,
+pero no copiar a las demás los avisos que esa réplica genera. Con
+`LISTEN/NOTIFY`, todas escuchan el canal de PostgreSQL y reenvían cada aviso a
+las páginas conectadas localmente.
+
+Cocina no se escala de la misma manera: su caja y sus facturas están en
+memoria. Con dos réplicas, un reintento enviado a la otra cocina no encontraría
+el registro del primer cobro y podría procesar y cobrar el pedido otra vez;
+cada instancia también tendría su propia secuencia de facturas. PostgreSQL y
+el proxy se mantienen como instancias únicas en esta práctica para centralizar
+el almacén y conservar un único punto de entrada, sin implementar alta
+disponibilidad para esos componentes.
 
 ## Relación con los escenarios de calidad
 
-<!-- - Cliente WebSocket desconectado: los demás clientes siguen recibiendo avisos,
-  ahora aunque estén en otra réplica (evidencia 1).
-- Reintentos sin duplicación: un solo pedido aunque los reintentos caigan en
-  réplicas distintas (evidencia 1).
-- Fallo del servicio de cocina: al ser una sola instancia, si cae, los pedidos
-  quedan en error_cocina (evidencia 4, C). -->
+Con `LISTEN/NOTIFY`, las cuatro páginas de la evidencia 1 recibieron los cuatro
+avisos aunque estuvieran conectadas a réplicas distintas. La clave única en
+PostgreSQL también permitió que los reintentos distribuidos crearan un solo
+pedido. En cambio, como cocina tiene una sola instancia, cuando se detuvo la
+evidencia 4, parte C, la API aceptó los pedidos, pero estos terminaron en
+`error_cocina`.
 
 ## Evidencia
 
@@ -100,22 +104,32 @@ Completen con sus criterios. -->
 
 ## Consecuencias
 
-<!-- Hechos observados que conviene explicar:
-- Escalar en vivo: con --scale api=3, nginx repartió entre las 3 réplicas sin
-  reiniciarse (ver Evidencia). ¿Por qué no hizo falta reiniciar el proxy?
-  (resolve + resolver valid=5s). ¿Qué pasaría sin resolve? La otra forma,
-  API_REPLICAS=3 en .env y docker compose up -d, no se probó.
-- Si una réplica se detiene o muere, las demás siguen atendiendo, pero los
-  pedidos que esa réplica estaba procesando quedaron en en_cocina, y faltan sus
-  facturas en la lista: cocina probablemente sí los cobró (evidencia 4, A y B).
-  Ojo: en la parte A el apagado fue ordenado (docker stop) y aun así quedó un
-  pedido en en_cocina. La causa no está confirmada: los logs de esa corrida se
-  perdieron al recrear los contenedores.
-- Un proceso que se cae solo se reinicia (restart: unless-stopped), pero una
-  parada con docker stop o docker kill no (evidencia 4, B y E).
-- El aviso puede perderse si la escucha de PostgreSQL se corta (por ejemplo, al
-  reiniciar la base); la página lo recupera con Actualizar.
--->
+El escalado en vivo a tres réplicas no requirió reiniciar nginx porque la
+configuración usa `resolve` y vuelve a consultar el DNS de Docker cada cinco
+segundos. Sin esa resolución dinámica, nginx podría conservar direcciones
+anteriores y no detectar nuevas réplicas automáticamente. La alternativa de
+configurar `API_REPLICAS=3` en `.env` no se probó en esa evidencia.
+
+Cuando una réplica se detuvo o murió mientras procesaba solicitudes, las
+demás siguieron atendiendo, pero algunos pedidos quedaron en `en_cocina` y no
+aparecieron sus facturas. No se confirmó la causa ni si cocina alcanzó a
+cobrar esos pedidos; los registros de esa ejecución no se conservaron. Incluso
+con `docker stop`, que permite un apagado ordenado, se observó un pedido en ese
+estado. Haría falta investigar y, para una recuperación fiable, incorporar
+procesamiento persistente, reintentos controlados e idempotencia en cocina.
+
+La política `restart: unless-stopped` sí recuperó un proceso que terminó por
+una caída, pero no reinició automáticamente los contenedores detenidos de
+forma manual con `docker stop` o `docker kill`. Además, si se interrumpe la
+escucha de PostgreSQL, los avisos publicados durante la desconexión se pierden;
+la página puede consultar el estado actualizado al pulsar **Actualizar** o
+recargar.
+
+Cada réplica de la API tiene un pool PostgreSQL de hasta 10 conexiones y abre
+además una conexión para escuchar avisos. PostgreSQL permite 100 conexiones
+simultáneas por defecto, pero ese total también debe cubrir las conexiones
+administrativas y de otros clientes; por ello, diez réplicas con el pool al
+máximo no serían un límite operativo seguro.
 
 ## Estado
 

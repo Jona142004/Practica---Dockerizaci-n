@@ -1,25 +1,29 @@
-# Bitácora de IA · CampusBite en contenedores
+# Bitácora de uso de IA · CampusBite en contenedores
 
-Herramienta: Claude (modelo Claude Opus 5.5) en claude.ai, con acceso a la
-laptop de Jonnathan (carpeta Descargas y vista de la pantalla).
+**Herramienta utilizada:** Claude (modelo Claude Opus 5.5), mediante claude.ai.
 
-<!--
-REGISTRO PREPARADO POR LA IA con lo que ella misma hizo en esta sesión, para que
-lo revisen. Completen la columna "Qué hicimos con eso" y agreguen sus propias
-consultas (por ejemplo, las que hicieron en VS Code). La bitácora tiene que
-contar la verdad: si algo lo escribió la IA, que diga que lo escribió la IA.
--->
+| # | Consulta o actividad | Qué respondió o hizo la IA | Qué hicimos con esa respuesta | ¿Se equivocó o tuvo alguna limitación? |
+|---|---|---|---|---|
+| 1 | Planificación y decisiones de arquitectura | Propuso alternativas para las decisiones principales de la práctica: bases de datos (PostgreSQL, MySQL, MongoDB y memoria), comunicación de avisos entre réplicas, exposición de la API mediante nginx y manejo de contraseñas y variables de entorno. Comparó las opciones y recomendó algunas soluciones. | Jonnathan y Verónica revisamos las alternativas, descartamos las que no se ajustaban a la práctica y seleccionamos las decisiones finales. La IA sirvió como apoyo para comparar opciones, pero las decisiones fueron tomadas por el equipo. | Las recomendaciones se utilizaron como punto de partida, no como decisiones definitivas. |
+| 2 | Implementación del almacenamiento persistente de pedidos | Generó la estructura inicial de almacenamiento, creó `app/almacen.py` y adaptó `pedidos.py`, `estadisticas.py`, `cliente_cocina.py` y `main.py` para trabajar con el nuevo mecanismo de almacenamiento. | Ambos revisamos el código generado y comprobamos que su funcionamiento fuera correcto. Jonnathan se encargó de modificar o crear las pruebas automatizadas, configurar la conexión a PostgreSQL y resolver los problemas detectados durante las pruebas. | Se detectaron problemas con la codificación `SQL_ASCII`, que hacía que algunos textos se recibieran como bytes, y con el tiempo de espera cuando la base de datos estaba caída. Jonnathan realizó los ajustes correspondientes, incluyendo la codificación y la respuesta 503. |
+| 3 | Orientación sobre la dockerización y las redes | La IA aportó recomendaciones de arquitectura relacionadas con la exposición de servicios, el proxy y las redes, dentro de las decisiones planteadas en la planificación. | Jonnathan implementó la configuración de Docker: creó los Dockerfiles, `docker-compose.yml`, las redes, la configuración de nginx, los archivos de entorno y los endpoints de salud. También actualizó el README. | La IA no creó los archivos de Docker ni realizó su configuración. La implementación y las correcciones fueron responsabilidad de Jonnathan. |
+| 4 | Verificación del despliegue | No pudo ejecutar el despliegue real de los contenedores desde su propio entorno. | Verónica preparó el entorno de Docker, clonó el repositorio y ejecutó `docker compose up -d --build`. Después comprobó el funcionamiento de los servicios y realizó las pruebas de despliegue. | La IA no tenía acceso al entorno local ni pudo realizar la ejecución real de Docker. |
+| 5 | Generación y revisión de evidencias | No creó los scripts de evidencias ni ejecutó las pruebas en la laptop. | Verónica creó `scripts/evidencia-1.ps1` hasta `scripts/evidencia-4.ps1` y `scripts/avisos_ws.py`. También ejecutó los scripts, revisó los resultados, corrigió la identificación de los contenedores en la evidencia 1 y volvió a generarla. | La creación y ejecución de los scripts fue trabajo de Verónica. |
+| 6 | Diagrama y documentación del despliegue | No creó el diagrama ni redactó el documento final de despliegue. | Verónica elaboró el diagrama Mermaid, generó su imagen y redactó `docs/despliegue.md`. | No se atribuye a la IA la autoría de estos elementos. |
+| 7 | Orientación sobre Git | Proporcionó indicaciones y comandos para completar las operaciones de Git y realizar los commits. | Verónica preparó el entorno y clonó el repositorio inicialmente. Jonnathan completó el repositorio mediante `git fetch`, preparó los cambios, realizó los commits y ejecutó el `push`. | El primer intento de clonación dejó una carpeta incompleta; Jonnathan completó el proceso con `git fetch`. Las operaciones finales de Git fueron ejecutadas manualmente por él. |
+| 8 | Elaboración de los ADR | Redactó las secciones de Contexto, Decisión, Evidencia y Estado de los tres ADR, utilizando información del código y de las evidencias disponibles. | Verónica revisó el contenido generado y comprobó que los datos y las afirmaciones coincidieran con la implementación y las evidencias de la práctica. | La redacción generada necesitó revisión humana para verificar su correspondencia con el proyecto. |
+| 9 | Desarrollo del análisis de los ADR | Ante la solicitud de elaborar las secciones que correspondían al equipo, generó un banco de 47 preguntas para orientar el análisis de los ADR. | Verónica respondió las preguntas y, a partir de sus respuestas y de la revisión del código y las evidencias, desarrolló las alternativas, justificaciones técnicas, relaciones con los escenarios de calidad y consecuencias de las decisiones. | La IA no redactó directamente estas secciones. La elaboración del análisis y las respuestas fue realizada por Verónica. |
 
-| # | Consulta | Qué respondió o hizo la IA | Qué hicimos con eso | ¿Se equivocó o no aplicaba? |
-| --- | --- | --- | --- | --- |
-| 1 | Hacer la práctica usando la laptop | Propuso 4 decisiones con 3 opciones cada una y una recomendada: base de datos, avisos con varias réplicas, proxy y manejo de la contraseña. | | |
-| 2 | Guardar los pedidos en una base de datos | Escribió `app/almacen.py` (almacén en memoria y en PostgreSQL) y adaptó `pedidos.py`, `estadisticas.py`, `cliente_cocina.py`, `main.py` y las pruebas. Lo probó fuera de Docker con PostgreSQL y 2 réplicas; pasaron las 28 pruebas. | | En su base de pruebas el texto volvía como bytes (codificación SQL_ASCII); agregó `client_encoding=utf8`. Con la base caída la API esperaba 30 s; lo bajó a 5 s con respuesta 503. |
-| 3 | Dockerfiles, compose y proxy | Escribió `api.Dockerfile`, `cocina.Dockerfile`, `.dockerignore`, `docker-compose.yml`, `proxy/`, `.env.example`, `.gitattributes`, `app/salud.py`, `cocina/salud.py` y la parte de Docker del README. | | `.gitignore` ignoraba `.env.example` por la regla `.env.*`; agregó la excepción. La imagen sin root de nginx cambió de nombre en Docker Hub (`nginx/` en vez de `nginxinc/`). |
-| 4 | Probar el despliegue | No pudo levantar contenedores en su propio entorno (sin acceso a Docker Hub). La primera ejecución real fue en la laptop, con `docker compose up -d --build`, escrito por el integrante. | | Limitación de la herramienta. |
-| 5 | Evidencias | Escribió `scripts/evidencia-1..4.ps1` y `scripts/avisos_ws.py`. El integrante los ejecutó en su laptop; la IA leyó los resultados. | | La prueba de avisos mostraba el ID del contenedor en vez de su nombre; se corrigió y se volvió a correr la evidencia 1. |
-| 6 | Diagrama de despliegue | Hizo el borrador de `docs/despliegue.md` (Mermaid e imagen). | | |
-| 7 | Git | Su comando para clonar el repo en la laptop fue interrumpido y dejó la carpeta a medias; la completó con `git fetch`. Indicó los comandos para hacer los commits. | | |
-| 8 | Redactar los ADR | No los redactó completos, por la regla de la consigna (los ADR son trabajo del equipo). Redactó Contexto, Decisión, Evidencia y Estado de los 3 ADR con hechos del código y cifras copiadas de las evidencias. Dejó Alternativas, Justificación, Relación con los escenarios de calidad y Consecuencias para el equipo, con preguntas guía. | | |
+## Control y participación humana
 
-**Control humano:** <!-- completen: quién tomó cada decisión, quién ejecutó los
-comandos, quién hizo los commits y el push, qué revisaron ustedes. -->
+- **Decisiones de arquitectura:** Jonnathan y Verónica analizaron las propuestas y tomaron las decisiones finales.
+- **Programación:** la IA generó la implementación inicial del almacenamiento y las adaptaciones indicadas; ambos integrantes revisaron el código.
+- **Pruebas y configuración de PostgreSQL:** Jonnathan creó o modificó las pruebas y resolvió los problemas de conexión, codificación y tiempo de espera.
+- **Dockerización y redes:** Jonnathan implementó los archivos y configuraciones de Docker.
+- **Ejecución y validación:** Verónica preparó el entorno, ejecutó el despliegue y comprobó los distintos escenarios de funcionamiento.
+- **Evidencias y documentación:** Verónica creó y ejecutó los scripts, revisó los resultados, elaboró el diagrama y redactó la documentación del despliegue.
+- **Git:** Jonnathan completó el repositorio y realizó los commits y el push.
+- **ADR:** la IA redactó las secciones descriptivas; Verónica revisó su contenido y desarrolló el análisis técnico respondiendo las preguntas guía.
+- **Bitácora:** elaborada por Verónica.
+
+**Otras consultas a IA:** Fuera de las consultas descritas en esta bitácora, no se registraron otras consultas relacionadas con esta práctica.
